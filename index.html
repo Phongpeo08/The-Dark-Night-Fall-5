@@ -1,0 +1,919 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>The Dark Night Fall</title>
+<style>
+  html,body{height:100%;margin:0;background:#000;color:#fff;font-family:monospace}
+  canvas{display:block;background:#0b0f1a;image-rendering:pixelated}
+  #ui{position:fixed;left:10px;top:10px;z-index:10}
+  .button{background:#222;border:1px solid #555;padding:8px 12px;margin:6px;cursor:pointer}
+  #menu, #gameOver, #leaderboard, #achievements {position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);background:rgba(0,0,0,0.85);padding:20px;border:2px solid #444;display:none;z-index:20;max-width:90%;color:#fff}
+  #controls{font-size:13px;line-height:1.4}
+  input[type=text]{padding:6px}
+  #shopPanel{display:none;position:fixed;right:10px;top:10px;background:rgba(0,0,0,0.8);padding:10px;border:1px solid #444;z-index:11}
+  #achList{max-height:300px;overflow:auto}
+  #cutscene{position:fixed;left:0;top:0;width:100%;height:100%;background:linear-gradient(#0000,#000);display:flex;align-items:flex-start;justify-content:center;z-index:30}
+  #cutscene h1{margin-top:20vh;font-size:48px;opacity:0;transition:opacity 2s}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="ui">
+  <div id="status" style="background:rgba(0,0,0,0.6);padding:8px;border:1px solid #333">
+    <div id="playerStats"></div>
+    <div id="controls"></div>
+  </div>
+</div>
+
+<div id="shopPanel">
+  <h3>Shop (press B to toggle)</h3>
+  <div>10 coins → +20 HP <button id="buyHp" class="button">Buy</button></div>
+  <div>10 coins → Regen Poison (heal 3hp/10s) <button id="buyRegen" class="button">Buy</button></div>
+  <div>10 coins → Jump Poison (increase jump 10s) <button id="buyJump" class="button">Buy</button></div>
+  <div>10 coins → Speed Poison (increase speed 10s) <button id="buySpeed" class="button">Buy</button></div>
+  <div>1000 coins → Totem of Undying (add 1 life) <button id="buyTotem" class="button">Buy</button></div>
+</div>
+
+<div id="menu">
+  <h2>The Dark Night Fall</h2>
+  <div id="menuCut">A ruined city at night...</div>
+  <button id="playBtn" class="button">PLAY</button>
+  <button id="tutorialBtn" class="button">TUTORIAL</button>
+  <button id="achBtn" class="button">ACHIEVEMENTS</button>
+  <button id="lbBtn" class="button">LEADERBOARD</button>
+  <div id="menuAch" style="margin-top:10px"></div>
+</div>
+
+<div id="tutorial" style="display:none;position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);background:#111;padding:16px;border:1px solid #444;z-index:25">
+  <h3>Tutorial Mode</h3>
+  <p>Move: A/D or Left/Right. Jump: W or Space. Aim with mouse. F = sword, E = gun, R = reload, V = Granite Blast (charge by dealing 200 damage), B = shop, P = pause, V special cooldown 10s. Parry: swing sword exactly when enemy attacks to reflect/parry bullets.</p>
+  <button id="closeTut" class="button">Close</button>
+</div>
+
+<div id="achievements" >
+  <h3>Achievements</h3>
+  <div id="achList"></div>
+  <button id="closeAch" class="button">Close</button>
+</div>
+
+<div id="gameOver">
+  <h2>The player doomed to die</h2>
+  <div id="finalScore"></div>
+  <div>Enter name for leaderboard: <input id="playerName" type="text" maxlength="12" /></div>
+  <button id="saveScore" class="button">Save</button>
+  <button id="restartBtn" class="button">Restart</button>
+  <button id="menuBtn" class="button">Menu</button>
+</div>
+
+<div id="leaderboard">
+  <h3>Leaderboard</h3>
+  <div id="lbList"></div>
+  <button id="closeLb" class="button">Close</button>
+</div>
+
+<div id="cutscene">
+  <h1 id="cutTitle">The Dark Night Fall</h1>
+</div>
+
+<script>
+/* =========================
+   Game constants & helpers
+   ========================= */
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+let W = canvas.width = Math.min(window.innerWidth, 1200);
+let H = canvas.height = Math.min(window.innerHeight, 700);
+window.addEventListener('resize', ()=>{ W = canvas.width = Math.min(window.innerWidth,1200); H = canvas.height = Math.min(window.innerHeight,700); });
+
+const keys = {};
+window.addEventListener('keydown', e=>{ keys[e.key.toLowerCase()] = true; if(e.key===' ') e.preventDefault(); });
+window.addEventListener('keyup', e=>{ keys[e.key.toLowerCase()] = false; });
+
+let mouse = {x:0,y:0,down:false};
+canvas.addEventListener('mousemove', e=>{ const r=canvas.getBoundingClientRect(); mouse.x = (e.clientX - r.left); mouse.y = (e.clientY - r.top); });
+canvas.addEventListener('mousedown', ()=>mouse.down=true);
+canvas.addEventListener('mouseup', ()=>mouse.down=false);
+
+/* =========================
+   Game state
+   ========================= */
+let game = {
+  running:false, paused:false, wave:0, score:0, coins:0, time:0, inBoss:false,
+  cutscene:true, showShop:false, tutorial:false
+};
+
+const TILE = 32;
+const GRAV = 0.9;
+
+/* =========================
+   Camera & world
+   ========================= */
+let camera = {x:0,y:0,shake:0};
+const world = {width:4000, height:1200, groundY: H - 120};
+
+/* =========================
+   Player
+   ========================= */
+const player = {
+  x: world.width/2, y: world.groundY - 48, w:28, h:48,
+  vx:0, vy:0, speed:3.2, jumpPower: -12, onGround:false,
+  hp:100, maxHp:100, lives:3, swordDmg:10, gunDmg:5,
+  bullets:8, maxBullets:8, reloading:false, reloadTime:1.2, reloadTimer:0,
+  score:0, coins:0, invuln:0, parryWindow:0.18, parryTimer:0,
+  graniteCharge:0, graniteReady:false, graniteCooldown:0,
+  graniteCooldownMax:10, graniteActive:false,
+  name:'Player'
+};
+
+/* =========================
+   Entities arrays
+   ========================= */
+let enemies = [];
+let bullets = [];
+let particles = [];
+let crates = [];
+let platforms = [];
+let achievements = {};
+let leaderboard = JSON.parse(localStorage.getItem('dnf_lb')||'[]');
+
+/* =========================
+   Achievements list
+   ========================= */
+const ACH_LIST = [
+  {id:'zombie_leader', name:'Zombie leader', desc:'Kill the Zombie leader (wave 10)'},
+  {id:'ultrakill', name:'ULTRAKILL', desc:'Kill ULTRAKILL (wave 20)'},
+  {id:'first_blood', name:'First Blood', desc:'Kill your first enemy'},
+  {id:'wave_5', name:'Wave 5', desc:'Reach wave 5'},
+  {id:'wave_10', name:'Wave 10', desc:'Reach wave 10'},
+  {id:'wave_20', name:'Wave 20', desc:'Reach wave 20'}
+];
+
+/* =========================
+   Utility functions
+   ========================= */
+function rand(min,max){ return Math.random()*(max-min)+min; }
+function clamp(v,a,b){ return Math.max(a,Math.min(b,v)); }
+function dist(a,b){ return Math.hypot(a.x-b.x,a.y-b.y); }
+function rectColl(a,b){ return a.x < b.x+b.w && a.x+a.w > b.x && a.y < b.y+b.h && a.y+a.h > b.y; }
+
+/* =========================
+   Start menu & cutscene
+   ========================= */
+const menu = document.getElementById('menu');
+const cut = document.getElementById('cutscene');
+const cutTitle = document.getElementById('cutTitle');
+menu.style.display='block';
+cut.style.display='flex';
+setTimeout(()=>{ cutTitle.style.opacity=1; }, 400);
+setTimeout(()=>{ cut.style.opacity=0; setTimeout(()=>{ cut.style.display='none'; menu.style.display='block'; }, 1200); }, 2600);
+
+document.getElementById('playBtn').onclick = ()=>{ startGame(false); };
+document.getElementById('tutorialBtn').onclick = ()=>{ document.getElementById('tutorial').style.display='block'; };
+document.getElementById('closeTut').onclick = ()=>{ document.getElementById('tutorial').style.display='none'; };
+document.getElementById('achBtn').onclick = ()=>{ showAchievements(); };
+document.getElementById('lbBtn').onclick = ()=>{ showLeaderboard(); };
+
+/* =========================
+   Shop buttons
+   ========================= */
+document.getElementById('buyHp').onclick = ()=>{ if(player.coins>=10){ player.coins-=10; player.hp = Math.min(player.maxHp, player.hp+20); } };
+document.getElementById('buyRegen').onclick = ()=>{ if(player.coins>=10){ player.coins-=10; applyBuff('regen',10,()=>{ player.hp = Math.min(player.maxHp, player.hp+3); }); } };
+document.getElementById('buyJump').onclick = ()=>{ if(player.coins>=10){ player.coins-=10; applyBuff('jump',10,()=>{ player.jumpPower = -16; setTimeout(()=>player.jumpPower=-12,10000); }); } };
+document.getElementById('buySpeed').onclick = ()=>{ if(player.coins>=10){ player.coins-=10; applyBuff('speed',10,()=>{ player.speed += 1.8; setTimeout(()=>player.speed -= 1.8,10000); }); } };
+document.getElementById('buyTotem').onclick = ()=>{ if(player.coins>=1000){ player.coins-=1000; player.lives += 1; } };
+
+/* =========================
+   Achievements UI
+   ========================= */
+function unlockAch(id){
+  if(achievements[id]) return;
+  achievements[id]=true;
+  // show small notification
+  particles.push({x:player.x, y:player.y-60, vx:0, vy:-1, life:120, color:'#ffd700', size:6, text:'ACHIEVED: '+id});
+}
+function showAchievements(){
+  const achDiv = document.getElementById('achievements');
+  const list = document.getElementById('achList');
+  list.innerHTML = '';
+  ACH_LIST.forEach(a=>{
+    const el = document.createElement('div');
+    el.textContent = `${a.name} - ${a.desc} ${achievements[a.id] ? '✅' : ''}`;
+    list.appendChild(el);
+  });
+  achDiv.style.display='block';
+  document.getElementById('closeAch').onclick = ()=>{ achDiv.style.display='none'; };
+}
+
+/* =========================
+   Leaderboard UI
+   ========================= */
+function showLeaderboard(){
+  const lb = document.getElementById('leaderboard');
+  const list = document.getElementById('lbList');
+  list.innerHTML = '';
+  leaderboard.sort((a,b)=>b.score-a.score).slice(0,10).forEach((s,i)=>{
+    const el = document.createElement('div');
+    el.textContent = `${i+1}. ${s.name} - ${s.score} pts`;
+    list.appendChild(el);
+  });
+  lb.style.display='block';
+  document.getElementById('closeLb').onclick = ()=>{ lb.style.display='none'; };
+}
+
+/* =========================
+   Game start / reset
+   ========================= */
+function startGame(tutorial=false){
+  menu.style.display='none';
+  document.getElementById('tutorial').style.display = tutorial ? 'block' : 'none';
+  resetGame();
+  game.running = true;
+  game.paused = false;
+  game.cutscene = false;
+  loop();
+}
+
+function resetGame(){
+  // reset state
+  enemies = []; bullets = []; particles = []; crates = []; platforms = [];
+  player.x = world.width/2; player.y = world.groundY - player.h; player.vx=0; player.vy=0;
+  player.hp = 100; player.maxHp=100; player.lives=3; player.bullets=player.maxBullets;
+  player.coins=0; player.score=0; player.graniteCharge=0; player.graniteCooldown=0;
+  game.wave=0; game.time=0; game.inBoss=false; game.paused=false;
+  // create platforms (some floating)
+  for(let i=0;i<8;i++){
+    platforms.push({x:200+i*350, y:world.groundY-150 - (i%3)*40, w:120, h:16});
+  }
+  // ground platform across world
+  platforms.push({x:0,y:world.groundY,w:world.width,h:200});
+}
+
+/* =========================
+   Spawning & waves
+   ========================= */
+let waveTimer = 0;
+function startNextWave(){
+  game.wave++;
+  waveTimer = 0;
+  spawnWave(game.wave);
+  // show wave text
+  particles.push({x:camera.x + W/2, y:camera.y + 80, vx:0, vy:0, life:60, color:'#fff', size:18, text:'WAVE '+game.wave});
+  if(game.wave===5) unlockAch('wave_5');
+  if(game.wave===10) unlockAch('wave_10');
+  if(game.wave===20) unlockAch('wave_20');
+}
+
+function spawnWave(n){
+  if(n===10){ spawnBoss('zombie_leader'); return; }
+  if(n===20){ spawnBoss('ultrakill'); return; }
+  const count = 3 + Math.floor(n*1.5);
+  for(let i=0;i<count;i++){
+    const t = Math.random();
+    const spawnX = (Math.random()<0.5) ? 50 : world.width-100;
+    if(t<0.45) spawnEnemy('casual', spawnX);
+    else if(t<0.75) spawnEnemy('speedy', spawnX);
+    else if(t<0.9) spawnEnemy('digger', spawnX);
+    else spawnEnemy('flying', spawnX, rand(100, world.groundY-200));
+  }
+}
+
+function spawnEnemy(type, x, y){
+  const baseY = y || (world.groundY - 48);
+  const e = {
+    id: 'e'+Math.random().toString(36).slice(2,9),
+    type, x, y:baseY, w:28, h:48, vx:0, vy:0,
+    hp:30, maxHp:30, dmg:10, speed:1.6, onGround:false, attackCooldown:0, attackRate:1.5, state:'idle', spawnTimer:0, canDig:false
+  };
+  if(type==='casual'){ e.hp=30; e.maxHp=30; e.dmg=10; e.speed=1.2; e.points=5; e.coins=5; e.color='#2ecc71'; }
+  if(type==='speedy'){ e.hp=20; e.maxHp=20; e.dmg=5; e.speed=2.0; e.points=3; e.coins=3; e.color='#00ffff'; }
+  if(type==='flying'){ e.hp=10; e.maxHp=10; e.dmg=5; e.speed=2.4; e.points=2; e.coins=2; e.color='#ffea00'; e.y = rand(80, world.groundY-220); e.canFly=true; e.attackRate=2.0; }
+  if(type==='digger'){ e.hp=30; e.maxHp=30; e.dmg=10; e.speed=1.0; e.points=5; e.coins=5; e.color='#8b5a2b'; e.buried=true; e.spawnY = baseY; e.y = world.groundY + 40; e.canDig=true; }
+  enemies.push(e);
+}
+
+/* =========================
+   Bosses
+   ========================= */
+function spawnBoss(name){
+  game.inBoss = true;
+  enemies = []; // no other spawns
+  if(name==='zombie_leader'){
+    const b = {id:'boss_z', type:'boss', name:'Zombie leader', x: world.width-600, y: world.groundY-140, w:120, h:140, hp:200, maxHp:200, dmg:10, smashDmg:20, smashCooldown:10, smashTimer:0, attackRate:2, speed:1.2, points:10, coins:20, color:'#0b6b3a'};
+    enemies.push(b);
+  } else if(name==='ultrakill'){
+    const b = {id:'boss_u', type:'boss', name:'ULTRAKILL', x: world.width-600, y: world.groundY-140, w:120, h:140, hp:300, maxHp:300, dmg:20, attackRate:1, speed:3.0, points:20, coins:50, color:'#2b6bff', specialTimer:0, specialCooldown:10};
+    enemies.push(b);
+  }
+}
+
+/* =========================
+   Crates spawn
+   ========================= */
+let crateTimer = 0;
+function spawnCrate(){
+  const cx = rand(100, world.width-200);
+  crates.push({x:cx, y:-40, w:28, h:28, vy:0, type: Math.random()<0.33 ? 'hp' : Math.random()<0.5 ? 'dmg' : 'coins', landed:false});
+}
+
+/* =========================
+   Bullets & sword
+   ========================= */
+function fireBullet(sx, sy, tx, ty, owner, dmg){
+  const ang = Math.atan2(ty-sy, tx-sx);
+  bullets.push({x:sx,y:sy,vx:Math.cos(ang)*8,vy:Math.sin(ang)*8,owner,dmg,life:200});
+}
+
+/* =========================
+   Damage handling
+   ========================= */
+function dealDamage(target, amount, source){
+  if(target.hp<=0) return;
+  target.hp -= amount;
+  spawnBlood(target.x + target.w/2, target.y + target.h/2, amount);
+  // granite charge increases only by dealing damage (not by granite)
+  if(source !== 'granite' && source !== 'self') {
+    player.graniteCharge = clamp(player.graniteCharge + amount, 0, 200);
+    if(player.graniteCharge>=200) player.graniteReady = true;
+  }
+  if(target.hp<=0){
+    // death
+    if(target.type==='boss'){
+      player.score += target.points || 0;
+      player.coins += target.coins || 0;
+      if(target.name==='Zombie leader') unlockAch('zombie_leader');
+      if(target.name==='ULTRAKILL') unlockAch('ultrakill');
+      // change map if zombie leader
+      if(target.name==='Zombie leader'){ /* revert map after kill */ world.destroyed=false; }
+      game.inBoss=false;
+      // if wave 20 boss killed -> win
+      if(game.wave>=20) endGame(true);
+    } else {
+      player.score += target.points || 0;
+      player.coins += target.coins || 0;
+      if(!achievements['first_blood']) unlockAch('first_blood');
+    }
+  }
+}
+
+/* =========================
+   Blood particles
+   ========================= */
+function spawnBlood(x,y,amount){
+  for(let i=0;i<Math.min(8, Math.ceil(amount/5)); i++){
+    particles.push({x,y,vx:rand(-2,2),vy:rand(-3,-0.5),life:40+Math.random()*40,color:'#b30000',size:2+Math.random()*3});
+  }
+}
+
+/* =========================
+   Buffs
+   ========================= */
+let buffs = {};
+function applyBuff(name, seconds, effect){
+  buffs[name] = {time:seconds, effect};
+  if(effect) effect();
+}
+
+/* =========================
+   Update loop
+   ========================= */
+let last = 0;
+function loop(ts){
+  if(!game.running) return;
+  const dt = Math.min(0.05, (ts - last)/1000 || 0.016);
+  last = ts;
+  if(!game.paused) update(dt);
+  render();
+  requestAnimationFrame(loop);
+}
+
+/* =========================
+   Update function
+   ========================= */
+function update(dt){
+  game.time += dt;
+  // timers
+  if(player.invuln>0) player.invuln -= dt;
+  if(player.parryTimer>0) player.parryTimer -= dt;
+  if(player.graniteCooldown>0) player.graniteCooldown -= dt;
+  if(player.reloading){ player.reloadTimer -= dt; if(player.reloadTimer<=0){ player.reloading=false; player.bullets = player.maxBullets; } }
+  // buffs
+  for(const k in buffs){ buffs[k].time -= dt; if(buffs[k].time<=0){ delete buffs[k]; } }
+  // spawn crates every 60s
+  crateTimer += dt;
+  if(crateTimer >= 60){ crateTimer = 0; spawnCrate(); }
+  // wave logic
+  waveTimer += dt;
+  if(!game.inBoss && enemies.length===0 && waveTimer>1.0){ startNextWave(); }
+  // spawn some enemies gradually if wave active (already handled)
+  // player input
+  handleInput(dt);
+  // physics
+  player.vy += GRAV * dt * 60 * 0.5;
+  player.x += player.vx * dt * 60;
+  player.y += player.vy * dt * 60;
+  // ground collision
+  player.onGround = false;
+  platforms.forEach(p=>{
+    if(player.x + player.w > p.x && player.x < p.x + p.w){
+      if(player.y + player.h > p.y && player.y + player.h < p.y + p.h + 20 && player.vy >= 0){
+        player.y = p.y - player.h;
+        player.vy = 0;
+        player.onGround = true;
+      }
+    }
+  });
+  // keep inside world
+  player.x = clamp(player.x, 10, world.width - player.w - 10);
+  player.y = Math.min(player.y, world.height - player.h);
+  // camera follow
+  camera.x = clamp(player.x - W/2 + player.w/2, 0, world.width - W);
+  camera.y = clamp(player.y - H/2 + player.h/2, 0, world.height - H);
+  // update bullets
+  for(let i=bullets.length-1;i>=0;i--){
+    const b = bullets[i];
+    b.x += b.vx * dt * 60;
+    b.y += b.vy * dt * 60;
+    b.life -= dt*60;
+    // check collisions
+    if(b.owner==='player'){
+      for(let j=enemies.length-1;j>=0;j--){
+        const e = enemies[j];
+        if(rectColl({x:b.x-4,y:b.y-4,w:8,h:8}, e)){
+          dealDamage(e, b.dmg, 'player');
+          bullets.splice(i,1);
+          break;
+        }
+      }
+    } else {
+      // enemy bullet hits player
+      if(rectColl({x:b.x-4,y:b.y-4,w:8,h:8}, player)){
+        // if player sword active and parry hitbox intersects, reflect
+        if(player.parryTimer>0 && player.parryTimer < player.parryWindow){
+          // reflect bullet to nearest enemy
+          const nearest = enemies.reduce((a,c)=>!a||dist({x:c.x,y:c.y},{x:player.x,y:player.y})<dist({x:a.x,y:a.y},{x:player.x,y:player.y})?c:a,null);
+          if(nearest){
+            bullets.splice(i,1);
+            fireBullet(player.x+player.w/2, player.y+10, nearest.x+nearest.w/2, nearest.y+nearest.h/2, 'player', 10);
+            continue;
+          }
+        }
+        if(player.invuln<=0){
+          player.hp -= b.dmg;
+          spawnBlood(player.x+player.w/2, player.y+player.h/2, b.dmg);
+          player.invuln = 0.6;
+          if(player.hp<=0){ player.lives--; if(player.lives>0){ player.hp = player.maxHp; } else { endGame(false); } }
+        }
+        bullets.splice(i,1);
+      }
+    }
+    if(b.life<=0) bullets.splice(i,1);
+  }
+  // update enemies
+  for(let i=enemies.length-1;i>=0;i--){
+    const e = enemies[i];
+    e.attackCooldown = (e.attackCooldown||0) - dt;
+    e.spawnTimer += dt;
+    // digger logic
+    if(e.canDig && e.buried){
+      // after some time, dig up
+      if(e.spawnTimer > 1.5){
+        e.buried = false;
+        e.y = e.spawnY;
+      } else continue;
+    }
+    // boss behavior
+    if(e.type==='boss'){
+      if(e.name==='Zombie leader'){
+        // move toward player
+        if(game.inBoss){
+          if(Math.abs(player.x - e.x) > 80) e.x += (player.x < e.x ? -1 : 1) * e.speed;
+          // smash
+          e.smashTimer -= dt;
+          if(e.smashTimer<=0){
+            // big AOE
+            e.smashTimer = e.smashCooldown;
+            // if player in range
+            if(Math.abs(player.x - e.x) < 160){
+              dealDamage(player, e.smashDmg, 'boss');
+            }
+          }
+          // normal attack
+          if(e.attackCooldown<=0 && Math.abs(player.x - e.x) < 60 && Math.abs(player.y - e.y) < 80){
+            e.attackCooldown = e.attackRate;
+            dealDamage(player, e.dmg, 'boss');
+          }
+        }
+      } else if(e.name==='ULTRAKILL'){
+        // keep distance, fire bullets, special coin shot
+        const dx = player.x - e.x;
+        const distx = Math.abs(dx);
+        if(distx < 120){
+          // close: punch and heal
+          if(e.specialTimer<=0){
+            e.specialTimer = 10;
+            e.hp = Math.min(e.maxHp, e.hp + 10);
+            dealDamage(player, e.dmg, 'boss');
+          }
+        } else {
+          // move away or keep distance
+          e.x += (dx>0? -1:1) * e.speed * dt * 20;
+        }
+        // fire bullets
+        e.attackCooldown -= dt;
+        if(e.attackCooldown<=0){
+          e.attackCooldown = 1.0;
+          fireBullet(e.x+e.w/2, e.y+20, player.x+player.w/2, player.y+player.h/2, 'enemy', 1);
+        }
+        // special coin shot
+        e.specialTimer -= dt;
+        if(e.specialTimer<=0){
+          e.specialTimer = e.specialCooldown;
+          // throw coin up and shoot it instantly to player (instant bullet)
+          fireBullet(e.x+e.w/2, e.y-40, player.x+player.w/2, player.y+player.h/2, 'enemy', 10);
+        }
+      }
+      // boss death handled in dealDamage
+    } else {
+      // normal enemy AI: move toward player
+      const dx = player.x - e.x;
+      const dir = dx>0?1:-1;
+      // flying moves in y too
+      if(e.canFly){
+        // fly toward player
+        e.x += dir * e.speed * dt * 60;
+        e.y += (player.y - e.y) * 0.02;
+        // shooting flying enemy
+        e.attackCooldown -= dt;
+        if(e.attackCooldown<=0){
+          e.attackCooldown = e.attackRate;
+          fireBullet(e.x+e.w/2, e.y+10, player.x+player.w/2, player.y+player.h/2, 'enemy', 5);
+        }
+      } else {
+        // ground movement
+        e.x += dir * e.speed * dt * 60;
+        // simple jump if platform ahead
+        // attack if close
+        if(Math.abs(player.x - e.x) < 40 && Math.abs(player.y - e.y) < 60){
+          if(e.attackCooldown<=0){
+            e.attackCooldown = e.attackRate;
+            // parry window: if player swings sword at same time, parry
+            if(player.parryTimer>0 && player.parryTimer < player.parryWindow){
+              // parry success: reflect damage to enemy
+              dealDamage(e, player.swordDmg*1.5, 'player');
+            } else {
+              dealDamage(player, e.dmg, 'enemy');
+            }
+          }
+        }
+      }
+    }
+    // remove dead enemies
+    if(e.hp<=0){
+      // drop coins maybe
+      enemies.splice(i,1);
+    }
+  }
+
+  // crates physics
+  for(let i=crates.length-1;i>=0;i--){
+    const c = crates[i];
+    if(!c.landed){
+      c.vy += GRAV * dt * 60 * 0.5;
+      c.y += c.vy;
+      // land on ground
+      if(c.y + c.h >= world.groundY){
+        c.y = world.groundY - c.h;
+        c.landed = true;
+      }
+    } else {
+      // pickup
+      if(rectColl(c, player)){
+        if(c.type==='hp'){ player.hp = Math.min(player.maxHp, player.hp+10); }
+        else if(c.type==='dmg'){ applyBuff('dmg',10,()=>{ player.swordDmg *= 1.5; player.gunDmg *= 1.5; setTimeout(()=>{ player.swordDmg = 10; player.gunDmg = 5; },10000); }); }
+        else if(c.type==='coins'){ player.coins += 50; }
+        crates.splice(i,1);
+      }
+    }
+  }
+
+  // particles update
+  for(let i=particles.length-1;i>=0;i--){
+    const p = particles[i];
+    p.x += (p.vx||0);
+    p.y += (p.vy||0);
+    p.vy += 0.12;
+    p.life -= 1;
+    if(p.life<=0) particles.splice(i,1);
+  }
+
+  // update UI
+  updateUI();
+}
+
+/* =========================
+   Input handling
+   ========================= */
+function handleInput(dt){
+  // movement
+  let move = 0;
+  if(keys['a'] || keys['arrowleft']) move -= 1;
+  if(keys['d'] || keys['arrowright']) move += 1;
+  player.vx = move * player.speed * 60 * dt;
+  // jump
+  if((keys['w'] || keys[' '] || keys['arrowup']) && player.onGround){
+    player.vy = player.jumpPower;
+    player.onGround = false;
+  }
+  // sword (F)
+  if(keys['f']){
+    // sword swing: create hitbox toward mouse
+    // parry timer: if timed with enemy attack, parry
+    if(player.parryTimer<=0) player.parryTimer = player.parryWindow;
+    // check sword hitbox collisions with enemies
+    const hx = player.x + player.w/2;
+    const hy = player.y + 10;
+    const ang = Math.atan2((mouse.y+camera.y) - hy, (mouse.x+camera.x) - hx);
+    const reach = 60;
+    const hitbox = {x: hx + Math.cos(ang)*20 - 20, y: hy + Math.sin(ang)*20 - 20, w:40, h:40};
+    for(let i=enemies.length-1;i>=0;i--){
+      const e = enemies[i];
+      if(rectColl(hitbox, e)){
+        // if parry timing matches enemy attack, reflect or parry
+        if(player.parryTimer>0 && player.parryTimer < player.parryWindow){
+          // parry: if enemy bullet nearby, reflect; else deal extra
+          dealDamage(e, player.swordDmg*1.2, 'player');
+        } else {
+          dealDamage(e, player.swordDmg, 'player');
+        }
+      }
+    }
+    // parry bullets: if bullet hits sword hitbox, reflect
+    for(let i=bullets.length-1;i>=0;i--){
+      const b = bullets[i];
+      const hb = {x:hitbox.x,y:hitbox.y,w:hitbox.w,h:hitbox.h};
+      if(b.owner!=='player' && rectColl({x:b.x-4,y:b.y-4,w:8,h:8}, hb)){
+        // reflect
+        const nearest = enemies.reduce((a,c)=>!a||dist({x:c.x,y:c.y},{x:player.x,y:player.y})<dist({x:a.x,y:a.y},{x:player.x,y:player.y})?c:a,null);
+        if(nearest){
+          bullets.splice(i,1);
+          fireBullet(player.x+player.w/2, player.y+10, nearest.x+nearest.w/2, nearest.y+nearest.h/2, 'player', 10);
+        }
+      }
+    }
+  }
+  // gun (E)
+  if(keys['e'] && !player.reloading){
+    if(player.bullets>0){
+      // fire toward mouse
+      fireBullet(player.x+player.w/2, player.y+10, mouse.x+camera.x, mouse.y+camera.y, 'player', player.gunDmg);
+      player.bullets--;
+      keys['e'] = false; // single shot per press
+    } else {
+      // no bullets
+    }
+  }
+  // reload (R)
+  if(keys['r'] && !player.reloading){
+    player.reloading = true;
+    player.reloadTimer = player.reloadTime;
+    keys['r'] = false;
+  }
+  // granite blast (V)
+  if(keys['v'] && player.graniteReady && player.graniteCooldown<=0){
+    // create ellipse beam from head toward mouse direction
+    player.graniteReady = false;
+    player.graniteCharge = 0;
+    player.graniteCooldown = player.graniteCooldownMax;
+    // damage enemies in ellipse
+    const hx = player.x + player.w/2;
+    const hy = player.y;
+    const ang = Math.atan2((mouse.y+camera.y) - hy, (mouse.x+camera.x) - hx);
+    const len = 400;
+    const rx = Math.cos(ang), ry = Math.sin(ang);
+    enemies.forEach(e=>{
+      // project enemy onto beam axis
+      const ex = e.x + e.w/2 - hx;
+      const ey = e.y + e.h/2 - hy;
+      const proj = ex*rx + ey*ry;
+      if(proj>0 && proj < len){
+        // distance from axis
+        const perp = Math.abs(-ry*ex + rx*ey);
+        if(perp < 80){ // ellipse width
+          dealDamage(e, 50, 'granite');
+        }
+      }
+    });
+    keys['v'] = false;
+  }
+  // shop toggle (B)
+  if(keys['b']){
+    game.showShop = !game.showShop;
+    document.getElementById('shopPanel').style.display = game.showShop ? 'block' : 'none';
+    keys['b'] = false;
+  }
+  // pause (P)
+  if(keys['p']){
+    game.paused = !game.paused;
+    keys['p'] = false;
+    if(game.paused) showPauseMenu(); else hidePauseMenu();
+  }
+}
+
+/* =========================
+   Pause menu
+   ========================= */
+function showPauseMenu(){
+  const el = document.getElementById('menu');
+  el.style.display='block';
+  el.querySelector('h2').textContent='Paused';
+  el.querySelector('#menuCut').textContent='Press P to resume or Exit to return to menu.';
+  // add exit button behavior
+  const exitBtn = document.createElement('button');
+  exitBtn.textContent='Exit';
+  exitBtn.className='button';
+  exitBtn.onclick = ()=>{ game.running=false; menu.style.display='block'; el.querySelector('h2').textContent='The Dark Night Fall'; };
+  el.appendChild(exitBtn);
+}
+function hidePauseMenu(){
+  const el = document.getElementById('menu');
+  el.style.display='none';
+  // remove extra exit button if present
+  const btns = el.querySelectorAll('button');
+  if(btns.length>4) btns[4].remove();
+}
+
+/* =========================
+   End game
+   ========================= */
+function endGame(win){
+  game.running=false;
+  const go = document.getElementById('gameOver');
+  go.style.display='block';
+  document.getElementById('finalScore').textContent = `Score: ${player.score}  Coins: ${player.coins}`;
+  document.getElementById('saveScore').onclick = ()=>{
+    const name = document.getElementById('playerName').value || 'Anon';
+    leaderboard.push({name, score:player.score});
+    localStorage.setItem('dnf_lb', JSON.stringify(leaderboard));
+    showLeaderboard();
+  };
+  document.getElementById('restartBtn').onclick = ()=>{ go.style.display='none'; startGame(false); };
+  document.getElementById('menuBtn').onclick = ()=>{ go.style.display='none'; menu.style.display='block'; };
+}
+
+/* =========================
+   UI update
+   ========================= */
+function updateUI(){
+  const s = document.getElementById('playerStats');
+  s.innerHTML = `<b>HP:</b> ${Math.round(player.hp)}/${player.maxHp} &nbsp; <b>Lives:</b> ${player.lives} &nbsp; <b>Sword:</b> ${player.swordDmg} &nbsp; <b>Gun:</b> ${player.gunDmg} &nbsp; <b>Bullets:</b> ${player.bullets}/${player.maxBullets} &nbsp; <b>Coins:</b> ${player.coins} &nbsp; <b>Score:</b> ${player.score}`;
+  const c = document.getElementById('controls');
+  c.innerHTML = `<div id="controls">Controls: A/D Move • W Jump • F Sword • E Gun • R Reload • V Granite(${Math.round(player.graniteCharge)}/200) • B Shop • P Pause</div>`;
+}
+
+/* =========================
+   Rendering
+   ========================= */
+function render(){
+  // clear
+  ctx.fillStyle = '#071025';
+  ctx.fillRect(0,0,W,H);
+  // background: night city with moon and lights
+  renderBackground();
+  // camera transform
+  ctx.save();
+  ctx.translate(-camera.x, -camera.y);
+  // draw platforms
+  platforms.forEach(p=>{
+    ctx.fillStyle = '#444';
+    ctx.fillRect(p.x, p.y, p.w, p.h);
+  });
+  // draw crates
+  crates.forEach(c=>{
+    ctx.fillStyle = c.type==='hp' ? '#ff6666' : c.type==='dmg' ? '#66ff66' : '#ffd24d';
+    ctx.fillRect(c.x, c.y, c.w, c.h);
+  });
+  // draw enemies
+  enemies.forEach(e=>{
+    ctx.fillStyle = e.color || '#f00';
+    ctx.fillRect(e.x, e.y, e.w, e.h);
+    // hp bar above each enemy
+    const barW = e.w;
+    ctx.fillStyle = '#000';
+    ctx.fillRect(e.x, e.y-8, barW, 6);
+    ctx.fillStyle = '#ff3333';
+    ctx.fillRect(e.x, e.y-8, barW * (e.hp / e.maxHp), 6);
+    // boss hp top center
+    if(e.type==='boss'){
+      ctx.fillStyle = '#000';
+      ctx.fillRect(camera.x + W/2 - 220, camera.y + 20, 440, 18);
+      ctx.fillStyle = '#ff3333';
+      ctx.fillRect(camera.x + W/2 - 220, camera.y + 20, 440 * (e.hp / e.maxHp), 18);
+      ctx.fillStyle = '#fff';
+      ctx.fillText(e.name, camera.x + W/2 - 40, camera.y + 34);
+    }
+  });
+  // draw bullets
+  bullets.forEach(b=>{
+    ctx.fillStyle = b.owner==='player' ? '#fff' : '#ff6666';
+    ctx.fillRect(b.x-3, b.y-3, 6, 6);
+  });
+  // draw player
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(player.x, player.y, player.w, player.h);
+  // sword hitbox visualization (follow mouse)
+  const hx = player.x + player.w/2;
+  const hy = player.y + 10;
+  const ang = Math.atan2((mouse.y+camera.y) - hy, (mouse.x+camera.x) - hx);
+  const reach = 60;
+  ctx.strokeStyle = '#fff';
+  ctx.beginPath();
+  ctx.ellipse(hx + Math.cos(ang)*reach/2, hy + Math.sin(ang)*reach/2, reach, 24, ang, 0, Math.PI*2);
+  ctx.stroke();
+  // draw particles
+  particles.forEach(p=>{
+    ctx.fillStyle = p.color;
+    ctx.fillRect(p.x-1, p.y-1, p.size, p.size);
+    if(p.text){
+      ctx.fillStyle = '#fff';
+      ctx.fillText(p.text, p.x-20, p.y-10);
+    }
+  });
+  ctx.restore();
+  // HUD: top-left status already in DOM; draw granite bar and wave text
+  // granite bar
+  ctx.fillStyle = '#222';
+  ctx.fillRect(20, H-60, 200, 14);
+  ctx.fillStyle = '#9b8bff';
+  ctx.fillRect(20, H-60, 200 * (player.graniteCharge/200), 14);
+  ctx.strokeStyle = '#fff';
+  ctx.strokeRect(20, H-60, 200, 14);
+  ctx.fillStyle = '#fff';
+  ctx.fillText('Granite Blast', 20, H-66);
+  // wave text when new wave (particles used)
+  // draw top center wave if any particle text
+  // draw player hp and lives in canvas as well
+  ctx.fillStyle = '#fff';
+  ctx.fillText(`Wave: ${game.wave}`, W-120, 30);
+}
+
+/* =========================
+   Background rendering
+   ========================= */
+function renderBackground(){
+  // moon
+  ctx.fillStyle = '#e6f0ff';
+  ctx.beginPath();
+  ctx.arc(W - 120, 80, 40, 0, Math.PI*2);
+  ctx.fill();
+  // buildings
+  for(let i=0;i<20;i++){
+    const bw = 60 + (i%3)*20;
+    const bx = (i*200) - (camera.x*0.2 % 200);
+    const bh = 120 + (i%5)*80;
+    ctx.fillStyle = '#0b1a2b';
+    ctx.fillRect(bx - 100, world.groundY - bh - 200, bw, bh);
+    // windows
+    for(let y=0;y<bh/20;y++){
+      for(let x=0;x<bw/12;x++){
+        if(Math.random()<0.2){
+          ctx.fillStyle = '#ffd';
+          ctx.fillRect(bx - 100 + x*12 + 4, world.groundY - bh - 200 + y*20 + 6, 6, 8);
+        }
+      }
+    }
+  }
+  // road lights
+  for(let i=0;i<50;i++){
+    const rx = (i*200) - (camera.x*0.5 % 200);
+    ctx.fillStyle = '#ffd';
+    ctx.fillRect(rx, world.groundY - 40, 4, 40);
+  }
+}
+
+/* =========================
+   Misc helpers
+   ========================= */
+setInterval(()=>{ // spawn small periodic enemies if not in boss
+  if(!game.running || game.inBoss) return;
+  if(Math.random()<0.4) spawnEnemy('casual', Math.random()<0.5?50:world.width-100);
+}, 3000);
+
+/* =========================
+   Start the loop when ready
+   ========================= */
+updateUI();
+
+/* =========================
+   Expose some debug controls
+   ========================= */
+window.startGame = startGame;
+
+/* =========================
+   End of script
+   ========================= */
+</script>
+</body>
+</html>
